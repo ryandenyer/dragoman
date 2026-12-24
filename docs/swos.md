@@ -37,7 +37,8 @@ The same goes for the UniFi controller, and for anything else you cannot afford 
 port, name that port in `SWOS_PROTECT`, e.g. `SWOS_PROTECT=3,5-7`. A config that would change anything on it
 (VLANs, name, spanning tree, off or on) is then refused whole, with the reason in the log, until the controller asks for
 what the port already has. The uplink can be in the list too, which also keeps its tagged VLANs. This stops the agent's own
-changes only, not ones made on the switch itself or on the switches before it.
+changes only, not ones made on the switch itself or on the switches before it. A dry run logs what
+would be refused, and why.
 
 ## What it sets
 

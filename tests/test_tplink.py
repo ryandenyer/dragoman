@@ -240,6 +240,13 @@ class TplinkTest(unittest.TestCase):
         self.assertIsNone(self.apply({**same(), 2: access(3)}))
         self.assertEqual(self.switch.changes, [])
 
+    def test_a_dry_run_says_what_would_be_refused(self):
+        self.start(apply="0", protect="3")
+        with self.assertLogs("dragoman", "INFO") as logs:
+            self.assertIs(self.apply({**same(), 3: access(3)}), True)
+        self.assertIn("would be REFUSED: port 3 is in TPLINK_PROTECT", "\n".join(logs.output))
+        self.assertEqual(self.switch.changes, [])
+
     def test_a_port_without_an_untagged_vlan_is_refused(self):
         self.start()
         self.assertIs(self.apply({**same(), 2: {"@1": "exclude"}}), False)

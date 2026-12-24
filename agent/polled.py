@@ -69,6 +69,10 @@ class PolledBackend(Backend, abc.ABC):
         over a new connection and runs it; False when it refused or went back to its old config; None when the push
         broke off."""
 
+    def refused(self, want, live):
+        """Why push() would not send `want`, in words; empty when it would. A dry run logs it."""
+        return []
+
     def fit(self, want, notes):
         """`want` with what this switch cannot do replaced by what it does instead, each with a note."""
         return want
@@ -184,6 +188,9 @@ class PolledBackend(Backend, abc.ABC):
         if not self.apply_enabled:
             if news:
                 log.info("translator: dry run, nothing sent to %s", self.host)
+                no = self.refused(want, live)
+                if no:
+                    log.info("translator: dry run: this config would be REFUSED: %s", "; ".join(no))
             return True
         if drift and time.time() - self._repair_t < REPAIR_EVERY:
             return True

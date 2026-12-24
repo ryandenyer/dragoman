@@ -210,18 +210,23 @@ def merged(*tables):
 def target(want, raw, sfp):
     """(VLAN membership, fwd.b, link.b, rstp.b) that make the switch run `want`. Everything on a page that is not a
     setting of the agent's (isolation, mirroring, rate limits, speeds) goes back as it was read."""
-    members = {}
+    members, now = {}, config(raw, sfp).ports
     receive, default = [], []
     for idx, p in sorted(want.ports.items()):
         for v in p.tagged | ({p.native} if p.native else set()):
             members[v] = members.get(v, 0) | 1 << idx - 1
+        have = now[idx]
+        if (p.native, p.tagged) == (have.native, have.tagged) and not have.odd:
+            # The same VLANs can be written in more than one way: a port that keeps its VLANs keeps its values.
+            receive.append(raw.fwd["i17"][idx - 1])
+            default.append(raw.fwd["i18"][idx - 1])
+            continue
         receive.append(ONLY_TAGGED if p.native is None else ANY if p.tagged else ONLY_UNTAGGED)
         default.append(p.native or 1)
     # "Any" on a port without tagged VLANs is the same in strict mode: not worth a write.
     receive = [ANY if r == ONLY_UNTAGGED and have == ANY else r for r, have in zip(receive, raw.fwd["i17"])]
     fwd = {**raw.fwd, "i15": [STRICT] * raw.count, "i17": receive, "i18": default, "i19": 0}
     # A name on the switch can hold characters a UniFi name loses on the way: it stays unless the two really differ.
-    now = config(raw, sfp).ports
     names = [raw.link["i0a"][idx - 1] if p.name == now[idx].name else
              (p.name or default_name(idx - 1, raw.count, sfp)).encode("ascii").hex() for idx, p in sorted(want.ports.items())]
     link = {**{k: raw.link[k] for k in LINK_FIELDS}, "i0a": names,
@@ -355,9 +360,12 @@ class SwosBackend(PolledBackend):
         return want._replace(ports={i: port(i, p) for i, p in want.ports.items()}, priority=None)
 
     # --- write --------------------------------------------------------------------------------------------------
+    def refused(self, want, live):
+        return refusals(want, live, self._raw, self.uplink, self.protect)
+
     def push(self, want, live):
         raw = self._raw
-        no = refusals(want, live, raw, self.uplink, self.protect)
+        no = self.refused(want, live)
         if no:
             log.info("translator: NOT SENT to %s: %s", self.host, "; ".join(no))
             return False

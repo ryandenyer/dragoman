@@ -305,9 +305,12 @@ class TplinkBackend(PolledBackend):
             if tip and tip[1] and "success" not in tip[1].lower():
                 raise ValueError(f"{page}: {tip[1]}")
 
+    def refused(self, want, live):
+        return refusals(want, live, self._raw, self.uplink, self.protect)
+
     def push(self, want, live):
         raw = self._raw
-        no = refusals(want, live, raw, self.uplink, self.protect)
+        no = self.refused(want, live)
         if no:
             log.info("translator: NOT SENT to %s: %s", self.host, "; ".join(no))
             return False
