@@ -1,10 +1,9 @@
 # Juniper backend
 
-> **A starting point, tested on a virtual Juniper only, and only in part.** Its configuration side ran against a vQFX
-> (Junos 19.4R1) and a UniFi Network 10.6.109 lab controller. That vQFX had no working ports, so **what the agent reads
-> from live ports is unproven**: link, traffic, clients, spanning tree and LLDP neighbours may show wrong or not at all.
-> No physical Juniper has run it. Start in dry run, on a switch whose loss you can afford and that you can reach over its
-> console, and report what you see.
+> **A starting point, tested on a virtual Juniper only.** Reading and configuring ran against a vQFX (Junos 19.4R1) with
+> working ports, the configuration side also through a UniFi Network 10.6.109 lab controller. No physical Juniper has run
+> it, and field names may differ on other models and releases. Start in dry run, on a switch whose loss you can afford and
+> that you can reach over its console, and report what you see.
 
 `DEVICE_BACKEND=junos` puts a Juniper EX or QFX behind the controller, over NETCONF. It needs the ELS command line
 (`interface-mode`, `vlans` with `family ethernet-switching`): EX2300, EX3400, EX4300, EX4400, EX4600, QFX5100 and later.
@@ -49,10 +48,17 @@ VLAN has no equivalent in UniFi and must be set by hand on one side.
 | native VLAN alone | `interface-mode access` and that VLAN |
 | native and tagged VLANs | `interface-mode trunk`, `native-vlan-id`, and every VLAN as a member |
 | no VLAN at all | a trunk of the VLAN `unifi-blocked` alone (the highest free id), since Junos refuses a trunk without one |
-| port name, port disabled | the interface's `description` and `disable` |
+| port name, port disabled | the interface's `description` and `disable`; a description that differs only by signs a name cannot have here (`"`, `;`, accents) is left |
 | spanning tree | `protocols rstp interface`, with `disable` where it is off |
 | edge port | `edge`; "auto" means an access port is an edge and a trunk is not |
 | bridge priority | `protocols rstp bridge-priority` |
+| BPDU guard | `protocols layer2-control bpdu-block interface`; a port it shut shows as blocked in the controller |
+| Reset Stats | the ports' counters are cleared |
+| Restart | the switch restarts a minute later, only with `JUNOS_ALLOW_REBOOT=1` |
+
+A port BPDU guard shut opens again when guard is turned off for it in the controller, or with `clear error bpdu interface`
+on the switch. The controller's Re-enable does not reach it: that needs loop protection, which this backend does not have.
+A switch-wide `protocols rstp bpdu-block-on-edge` is not read, so its ports look unguarded here.
 
 Setting something back to its default in the controller undoes it on the switch; a VLAN the agent made stays defined.
 The rest of the configuration stays as it is. The factory's DHCP client on a port is removed when the port becomes a
@@ -60,7 +66,7 @@ switch port, but a port with an address of its own is a routed port and the conf
 VSTP the agent leaves spanning tree alone. A setting that comes from a group or an interface range cannot be removed on
 the port: the change is then not confirmed, and Junos undoes it.
 
-Not translated, and logged where the controller asks for it: BPDU guard, forced speed, link aggregation, mirroring, spanning
+Not translated, and logged where the controller asks for it: forced speed, link aggregation, mirroring, spanning
 tree off altogether. Not claimed, so the controller does not offer them: PoE, isolation, storm control, IGMP and DHCP
 snooping, egress limits, 802.1X, routing, ACLs.
 
@@ -68,9 +74,10 @@ snooping, egress limits, 802.1X, routing, ACLs.
 
 The agent locks the candidate configuration (it refuses to start while somebody else is editing), loads its changes and
 commits them with `commit confirmed`. It then reads the configuration back over a new connection and confirms the
-commit if it is right. If it cannot, Junos goes back to the old configuration after `JUNOS_ROLLBACK` minutes (2; the vQFX
+commit if it is right. The time for that starts when the commit is done, which can take a switch minutes. If it cannot, Junos goes back to the old configuration after `JUNOS_ROLLBACK` minutes (2; the vQFX
 took one minute longer than asked). Until then the agent sends nothing more, because any commit would confirm the bad
-one: do not commit by hand either in that time. A change Junos refuses is discarded and never committed.
+one, and reports nothing as applied, after a restart of the agent too (`junos-pending.json` in the state directory): do
+not commit by hand either in that time. A change Junos refuses is discarded and never committed.
 
 ## Drift
 
@@ -84,10 +91,14 @@ After replacing the switch, start the agent once with `JUNOS_REPIN=1`.
 
 ## Proven, and not
 
-On the vQFX: adoption; seeding the controller from the switch; a VLAN and name change made in the controller; a config with
-access ports, trunks, a blocked port, a disabled port and one without spanning tree, and all of it back to default; a
-syntax error and a refused commit, both leaving the switch as it was; and a change that deleted the agent's own management
-address, undone by Junos without help. Link, speed and counters were read from its management interfaces.
+On the vQFX, through the lab controller: adoption; seeding the controller from the switch; a VLAN and name change; a
+config with access ports, trunks, a blocked port, a disabled port and one without spanning tree, and all of it back to
+default; a syntax error and a refused commit, both leaving the switch as it was; and a change that deleted the agent's own
+management address, undone by Junos without help.
 
-Not proven: anything on a physical switch, and everything read from switch ports. The field names for the MAC table, LLDP
-and spanning tree come from other projects' parsers and Juniper's naming, not from an answer we have seen.
+On its live ports, by running this backend without a controller: link, speed, counters, a learned client, LLDP neighbours,
+and spanning tree blocking one side of a loop; BPDU guard set, reported on that loop, and removed; Reset Stats; Restart.
+
+Not proven: anything on a physical switch; that BPDU guard cuts the link (the vQFX reported the error and left the port up);
+half duplex, copper ports, and Junos releases other than 19.4. Versions up to 0.12.0 showed no spanning-tree role or state on
+any port, because this Junos names those fields differently.
