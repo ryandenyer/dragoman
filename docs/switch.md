@@ -115,6 +115,7 @@ per problem; `dragoman-switch -check` checks it without starting.
 | `hostname` | the switch's host name | |
 | `ip` | the switch's own address toward the controller | the address reported (see "Adoption") |
 | `uplink` | required | the port toward the controller: reported as the uplink, and checked before every apply. Only a switch with 26 ports may leave it out, for `lan24` |
+| `backup_uplink` | none | a second port toward the controller, which spanning tree keeps blocked until `uplink` fails ("Backup uplink", below) |
 | `ports` | from the switch | the ports' netdevs in UniFi port order, separated by spaces ("Which ports") |
 | `list port` | from the switch | `'<netdev> copper\|sfp <Mbit/s>'`, one line for each port to correct |
 | `poe` | `1` | `0` does not look for PoE ("PoE") |
@@ -174,6 +175,8 @@ config is logged again (or applied, if `apply` is now `1`).
    `/etc/config/network`, `uci revert network` and the reload are run, and the config is logged as rolled back.
 
 A refused or rolled-back config is not tried again until the controller sends another one or the agent restarts.
+Until then the switch is kept on the applied config: clients can be blocked, and port security, the guards, the port names
+and the tc rules are the applied config's, after a restart too.
 If the agent stops while a config is on probation (crash, power cut, a reload that killed it), it finds
 `rollback.json` at the next start and gives the config a new `rollback` period from there.
 
@@ -302,7 +305,9 @@ switch off its controller. They use the packages named above.
   CPU when one comes in. A port that gets back its own probe of this run is shut and reported as `error_disabled` with
   reason 1. It opens again on the controller's Re-enable, after 5 minutes, when loop protection is turned off, and
   when the agent stops. A probe that comes back on another port is a loop through two ports, which spanning tree
-  handles. The uplink is never probed (a note), and a dry run probes nothing.
+  handles. The uplink is never probed (a note), and a dry run probes nothing. The agent reads both guards' frames from one
+  socket that takes every protocol, as only such a socket sees a frame on the port it came in by, before the bridge has
+  it; a filter in the kernel passes what the guards need and nothing else.
 
 The chip refuses a filter that could match a broadcast on a port whose broadcasts it limits. On a port with storm control
 the drops above therefore match only frames to a single station, with a note: broadcast and multicast frames of a blocked
@@ -320,12 +325,27 @@ client, and broadcast DHCP answers, still pass there.
   Refused frames are not counted or reported.
 - BPDU guard (`stp_caps` BPDU_GUARD, 1; `switch.port.N.stp.bpdu_guard=enabled`; `switch/internal/loopguard`): a spanning
   tree frame on such a port shuts it, reported as `error_disabled` with reason 2. It stays shut until Re-enable, until the
-  guard is turned off, or until the agent stops. The uplink is never guarded. With spanning tree off the kernel forwards
-  those frames without showing them to the agent, so the guard needs spanning tree on.
+  guard is turned off, or until the agent stops. The uplink is never guarded. It works with spanning tree
+  off too on a Linux bridge; whether a switch chip then still passes those frames to the CPU is not known.
 - Edge ports (`stp_caps` AUTO_EDGE, 2; `switch.port.N.stp.edge=auto|enabled|disabled`): `enabled` lets a port forward as
   soon as it has a link, `disabled` never treats it as an edge, `auto` (ustpd's own way) finds out in about 3 s. OpenWrt's
   ustpd has no setting for it: the claim is made only with the patch in `switch/openwrt/patches`, which adds the ubus
   method `ustp port_config`. The agent sets it on a change, and every 10 minutes in case ustpd was restarted.
+
+## Backup uplink
+
+A second cable from the switch toward the controller, over another path, takes over when the first one or a switch on its
+way fails. Spanning tree does the switching; `option backup_uplink` names the port, and changes two things:
+
+- It is treated as the uplink is: no DHCP snooping, blocked-client, loop protection, port security or BPDU guard on it, or a
+  switch running on it would get no DHCP answers.
+- The agent looks once a second whether both ports forward. That is a loop, and means that something between them does not
+  pass spanning tree's frames on. After 3 s it shuts the backup port, reports it as `error_disabled` with reason 1, and opens
+  it when the main uplink is gone or on Re-enable. It stays shut when the agent stops, and the next start opens it.
+
+**Before plugging it in**, give the port the same networks as the uplink and spanning tree edge off, with spanning tree on in
+the controller, and check that the path passes spanning tree's frames. A gateway in it may not take part itself: a UDM Pro
+(UniFi OS 6.1) runs no spanning tree and does pass them on. `apply '0'` watches nothing.
 
 ## Not translated yet: link aggregation and flow control
 
@@ -438,7 +458,8 @@ be read stops the agent rather than starting it unadopted; deleting it forgets t
 settings differs from the URL in the state, the state's wins (the controller may have moved the device) and the start
 log says so.
 
-`state_dir/rollback.json` exists only while a config is on probation.
+`state_dir/rollback.json` exists only while a config is on probation. `state_dir/answered.json` holds the time of the newest
+answer taken and a hash that names its key ("Inform").
 
 ## Inform
 
@@ -450,8 +471,11 @@ lab controller accepted 4, `docs/protocol.md`, "Adoption"), with the switch's re
 
 Answers are read with the key the inform was sent with and must be AES-GCM (`docs/protocol.md`, "Lifecycle"); an
 answer over 2 MB or one that would decompress past 8 MB is refused. On an adopted key, an answer whose
-`server_time_in_utc` is not newer than the last one taken is ignored as a replay; that mark is kept in memory only,
-so a restart forgets it. After an inform that fails, the next waits 10 s, doubling to a minute.
+`server_time_in_utc` is not newer than the last one taken is ignored as a replay. The mark is
+saved before the answer is acted on, so a recorded Restart does not work again after the restart; a config that comes back
+unchanged with every answer is written once. An answer older than a mark that lies in the future (a controller whose clock
+was wrong) is taken again only if its own time is right by the switch's clock, and that has been set from a time server.
+After an inform that fails, the next waits 10 s, doubling to a minute.
 
 The HTTP exchange is written out in `switch/internal/agent/transport.go` rather than taken from Go's `net/http`,
 whose TLS and HTTP/2 code would add about 3 MB to the binary.
@@ -513,6 +537,9 @@ On the RTL9302D switch above, OpenWrt main, adopted by a UDM Pro on UniFi Networ
   port and the port was locked; with a PC's own address listed on its port none of 90 pings was lost. By hand, without the PC's
   address on the list, everything from it was dropped, and it was back as soon as the lock was off. Turning the
   setting off in the controller unlocked the ports.
+- Backup uplink: 10G to a switch, and 1G to the UDM Pro that switch hangs on. The 1G port went to blocked and stayed there. With
+  the 10G link down for 20 s, devices behind the switch were back within 5 s and a DHCP request over the 1G link was
+  answered; with it up again the 1G port was blocked, after a gap of at most 10 s. The loop guard shut a port on a Linux bridge.
 - Edge ports, with the patched ustpd: a PC's port passed traffic 2.9 s after its link came up on `auto`, and 0.02 s after it
   with `enabled` set in the controller.
 - Restart from the controller (`allow_reboot '1'`): the switch was back after 63 s with its rules in place.
@@ -575,8 +602,9 @@ The unit tests also pass as big-endian MIPS and as 64-bit ARM under an emulator.
 - BPDU guard shutting a port of the switch: there it only recognised the BPDUs of the switch above, in a dry run. It shut
   the port on a Linux bridge.
 - **Every switch but that one**: other Realtek families and boards, gigabit ports, 1G cages, other processors.
-- Loop protection against a real loop on the switch: its trap is in the chip and passes frames to the CPU, and shutting,
-  reporting and opening a port were tested on a Linux host with a looped port, but no port of the switch was looped.
+- Loop protection against a real loop on the switch. Up to 0.10.0 it could not work: the agent never saw its probe on a
+  port of a bridge. Since then a looped port of a Linux bridge is shut, reported and opened again. On the switch, the trap
+  is in the chip and passes frames to the CPU, but no port was looped.
 - LLDP-MED with a phone.
 - Forced speed through netifd on these ports, the SFP+ cages in particular, and what `autoneg '1'` does on a cage.
 - Jumbo frames through the chip end to end (only the ports' MTU was checked).
