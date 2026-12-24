@@ -102,14 +102,15 @@ def same():
 
 
 class SwosTest(unittest.TestCase):
-    def start(self, apply="1", first="apply", **kw):
+    def start(self, apply="1", first="apply", protect="", **kw):
         self.switch = Switch(**kw)
         self.addCleanup(self.switch.server_close)
         self.addCleanup(self.switch.shutdown)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         env = {"SWOS_HOST": "127.0.0.1", "SWOS_PORT": str(self.switch.server_address[1]), "SWOS_USER": "admin",
-               "SWOS_PW": "secret", "SWOS_UPLINK": "1", "SWOS_APPLY": apply, "FIRST_PUSH": first}
+               "SWOS_PW": "secret", "SWOS_UPLINK": "1", "SWOS_PROTECT": protect,
+               "SWOS_APPLY": apply, "FIRST_PUSH": first}
         for p in (mock.patch.dict(os.environ, env), mock.patch.object(swos, "CONFIRM", 0.3),
                   mock.patch.object(swos.time, "sleep", lambda s: None)):
             p.start()
@@ -239,6 +240,22 @@ class SwosTest(unittest.TestCase):
                 self.assertIs(self.apply({**same(), 1: port}), False)
                 self.assertEqual(self.switch.posts, [])
 
+    def test_a_protected_port_is_never_changed(self):
+        for change in ({3: access(4)}, {3: {**access(2), "status": "disabled"}}, {3: {**access(2), "name": "Desk"}},
+                       {3: {**access(2), "stp.port_mode": "disabled"}}, {1: {"@4": "exclude"}}):
+            with self.subTest(change):
+                self.start(protect="3,1")
+                with self.assertLogs("dragoman.swos", "INFO") as logs:
+                    self.assertIs(self.apply({**same(), 2: access(4), **change}), False)
+                self.assertIn("is in SWOS_PROTECT and would change", "\n".join(logs.output))
+                self.assertEqual(self.switch.posts, [])   # port 2 neither
+        self.start(protect="3,1")
+        self.assertIs(self.apply({**same(), 2: access(4)}), True)   # the other ports still change
+        self.assertEqual(self.b.read_config().ports[2].native, 140)
+        self.start(protect="49")
+        self.assertIsNone(self.apply({**same(), 2: access(4)}))
+        self.assertEqual(self.switch.posts, [])
+
     def test_aggregation_on_the_switch_is_left_alone(self):
         self.start()
         self.switch.pages["lacp.b"]["i03"][8:] = [1, 1]
@@ -273,6 +290,8 @@ class SwosTest(unittest.TestCase):
         self.assertEqual(settings.validate(env)[0], [])
         self.assertIn("SWOS_UPLINK", settings.validate({**env, "SWOS_APPLY": "1"})[0][0])
         self.assertEqual(settings.validate({**env, "SWOS_APPLY": "1", "SWOS_UPLINK": "1"})[0], [])
+        self.assertEqual(settings.validate({**env, "SWOS_PROTECT": "3,5-7"})[0], [])
+        self.assertIn("SWOS_PROTECT", settings.validate({**env, "SWOS_PROTECT": "ether3"})[0][0])
 
 
 if __name__ == "__main__":
